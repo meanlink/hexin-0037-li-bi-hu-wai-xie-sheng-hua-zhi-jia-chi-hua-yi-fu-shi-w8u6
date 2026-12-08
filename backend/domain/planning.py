@@ -29,7 +29,9 @@ def complete(conn, setup_id, forecasts, reason, meta=None):
     outcome = "blocked" if reason else "shortlist"
     with conn.cursor() as cursor:
         cursor.executemany(
-            "INSERT INTO pack_forecasts(setup_id,pack_code,slippage_mm,reasons) VALUES (%s,%s,%s,%s)",
+            "INSERT INTO pack_forecasts(setup_id,pack_code,slippage_mm,reasons) VALUES (%s,%s,%s,%s) "
+            "ON CONFLICT (setup_id,pack_code) DO UPDATE SET "
+            "slippage_mm=EXCLUDED.slippage_mm,reasons=EXCLUDED.reasons",
             [(setup_id, row["pack"], row["slippage_mm"], row["reasons"]) for row in forecasts],
         )
     conn.execute(

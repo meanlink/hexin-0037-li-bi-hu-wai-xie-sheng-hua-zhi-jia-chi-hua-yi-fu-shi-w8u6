@@ -1,3 +1,5 @@
+from core import thread_env  # noqa: F401  # must precede numpy import
+
 import numpy as np
 
 

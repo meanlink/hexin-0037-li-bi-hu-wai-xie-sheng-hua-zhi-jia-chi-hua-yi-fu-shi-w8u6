@@ -1,6 +1,8 @@
 from hashlib import sha256
 import json
 
+from core import thread_env  # noqa: F401  # must precede numpy/sklearn import
+
 import numpy as np
 from sklearn.linear_model import HuberRegressor
 from sklearn.metrics import median_absolute_error
@@ -14,12 +16,23 @@ class TrialCoverage(ValueError):
     """The trial series cannot support a reliable model."""
 
 
+# A setup calculation only depends on the shared calibration history, so a
+# batch of orders reuses one fitted model. Keyed by the history digest; any
+# newly appended observation changes the key and triggers a refit.
+_MODEL_CACHE: dict[str, tuple[object, dict]] = {}
+_MODEL_CACHE_LIMIT = 8
+
+
 def pipeline():
     return make_pipeline(
         PolynomialFeatures(degree=2, include_bias=False),
         StandardScaler(),
         HuberRegressor(epsilon=1.35, alpha=0.8, max_iter=1200, tol=0.0001),
     )
+
+
+def history_digest(trials) -> str:
+    return sha256(json.dumps(trials, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def fit(trials):
@@ -31,6 +44,10 @@ def fit(trials):
     held = np.asarray([row["series"] == series[-1] for row in trials])
     if len(y[held]) < 6 or len(y[~held]) < 36 or np.ptp(y[~held]) < 2:
         raise TrialCoverage("calibration_series_lacks_holdout_or_slippage_range")
+    digest = history_digest(trials)
+    cached = _MODEL_CACHE.get(digest)
+    if cached is not None:
+        return cached
     validation = pipeline().fit(x[~held], y[~held])
     model = pipeline().fit(x, y)
     meta = {
@@ -40,9 +57,16 @@ def fit(trials):
         "heldout_median_absolute_error": round(float(median_absolute_error(y[held], validation.predict(x[held]))), 5),
         "polynomial_terms": model.named_steps["polynomialfeatures"].n_output_features_,
         "downweighted_trials": int(np.count_nonzero(model.named_steps["huberregressor"].outliers_)),
-        "digest": sha256(json.dumps(trials, sort_keys=True).encode()).hexdigest(),
+        "digest": digest,
     }
+    _MODEL_CACHE[digest] = (model, meta)
+    while len(_MODEL_CACHE) > _MODEL_CACHE_LIMIT:
+        _MODEL_CACHE.pop(next(iter(_MODEL_CACHE)))
     return model, meta
+
+
+def clear_cache():
+    _MODEL_CACHE.clear()
 
 
 def forecast(model, configuration):
